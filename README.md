@@ -1,6 +1,14 @@
 # ultra-inference-optimization (`uio`)
 
-Measure, bound and hill-climb the speed of a local LLM server, with evidence instead of vibes.
+[![Latest release](https://img.shields.io/github/v/release/michael-berardi/ultra-inference-optimization?style=flat-square&label=release)](https://github.com/michael-berardi/ultra-inference-optimization/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B_stdlib-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
+[![Dependencies](https://img.shields.io/badge/dependencies-0-555?style=flat-square)](#install)
+
+**Measure, bound, and hill-climb local LLM server speed — with evidence instead of vibes.**
+
+[Install](#install) · [Commands](#commands) · [A real run](#a-real-run) · [Guarantees](#guarantees) · [Privacy](#privacy)
+
 Pure Python 3.10+ standard library at runtime. No telemetry; no network except the server URL you
 point it at and one anonymous release check a day from interactive terminals (see [Privacy](#privacy)).
 
@@ -101,6 +109,8 @@ the ceiling is draft acceptance (content dependent), not a flag. Two runs of the
 why a gain must exceed the gap between its own two controls. That run used the earlier statistics (flat bootstrap, no
 confirmation round, no baseline-relative needle gate); the rules below are what 0.1.0 now does.
 
+If `uio` caught a fake speedup or unlocked real tokens/s on your local box, starring the repo helps others tuning local inference find it. Rough edges → [open an issue](https://github.com/michael-berardi/ultra-inference-optimization/issues).
+
 ## Guarantees
 
 - The update notice is never part of a result: it goes to stderr, and only on a terminal.
@@ -136,3 +146,9 @@ python3 -m unittest discover -s tests
 ## Licence
 
 MIT, see [LICENSE](LICENSE).
+
+---
+
+**Works well with** [ParetoBench](https://github.com/michael-berardi/paretobench) (harness & model benchmarks) · [Gauss](https://github.com/michael-berardi/gauss) (minimal harness) · [Steak Pi](https://github.com/michael-berardi/steak-pi) (local model adapters) · [All projects →](https://github.com/michael-berardi)
+
+Part of [Pareto Cybernetics](https://paretocybernetics.com/projects/ultra-inference-optimization/): free, private, open-source tools for working with AI agents.
