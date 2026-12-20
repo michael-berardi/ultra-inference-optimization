@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0 (2026-12-20)
+
+- First-class `splash` engine (`engines/splash.py`): `uio probe` detects `splash` alongside `llama-server` (`--splash` /
+  `UIO_SPLASH`), and `uio tune --engine splash` launches `splash serve` against local model files, prepared directories,
+  or hub specs with a capability-gated lever catalog (`--ple-file-cache`, `--max-concurrent-requests`, `--persistent-cache`,
+  `--decode-share`, `--activations`, `--kv-format`, `--state-format`, `--cached-states`, `--disable-ane`), `/status`
+  readiness/memory-pressure inspection, and Splash `--kv-format` mapping in ceiling calculations.
+- Multi-stream concurrency benchmarking and tuning: `uio bench --concurrency 4,8 [--concurrency-rounds 3]` measures
+  simultaneous cold-prefix aggregate tok/s, per-stream decode tok/s, TTFT stall counts, and server memory-pressure flags
+  without adding any requests to default single-stream runs; `uio tune --target concurrent [--concurrency N]` (or
+  `--concurrency N` as a guard alongside another target) optimizes multi-stream aggregate throughput using the same
+  paired whole-round bootstrap CI and control-gap rules.
+- Optional executable coding and tool-call quality gate (`--quality-gate` on `uio bench` and `uio tune`): runs
+  deterministic Python coding tasks in isolated `python3 -I` subprocesses plus an OpenAI tool-call check, judged with
+  baseline-relative non-regression (`gates.quality_no_worse`) so faster lossy flags or quantisations cannot silently
+  degrade coding or tool reliability.
+
 ## 0.3.0 (2026-12-19)
 
 - Hybrid and built-in draft GGUF accounting: `gguf.py` and `ceiling.py` now exclude full built-in multi-token-prediction (`nextn`) draft blocks from target `attention_layers`, `recurrentLayers`, and `active_weight_bytes`, and exclude streamed per-layer lookup tables (`per_layer_token_embd.weight`) from per-token decode reads. Lookup-only shards with zero target decode weights now produce `None` cleanly instead of raising on speculative or prefill ceiling arithmetic.

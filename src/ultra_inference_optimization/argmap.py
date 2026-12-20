@@ -11,7 +11,8 @@ ALIASES = {
 }
 # Flags that may legitimately appear several times; a flag -> value map cannot express them.
 REPEATABLE = {"--lora", "--lora-scaled", "--override-kv", "--override-tensor", "-ot", "--control-vector",
-              "--control-vector-scaled", "--override-tensor-draft", "-otd"}
+              "--control-vector-scaled", "--override-tensor-draft", "-otd",
+              "--allowed-host", "--allowed-origin", "--sampling-default", "--served-model-name"}
 
 
 def _is_flag(tok: str) -> bool:

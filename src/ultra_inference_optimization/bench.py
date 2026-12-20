@@ -9,6 +9,7 @@ Rules that keep numbers honest:
 """
 from __future__ import annotations
 
+import concurrent.futures
 import http.client
 import json
 import os
@@ -305,10 +306,142 @@ def run_bench(base_url: str, samples: int = 6, panel: list[dict] | None = None, 
             "perSample": rows}
 
 
+
+
+def parse_concurrency(spec) -> list[int]:
+    """Parse --concurrency like '4', '4,8', 4, or [4, 8] into validated positive stream counts."""
+    if spec is None or spec == "":
+        return []
+    raw = [spec] if isinstance(spec, int) else (list(spec) if isinstance(spec, (list, tuple)) else str(spec).split(","))
+    out: list[int] = []
+    for item in raw:
+        txt = str(item).strip()
+        if not txt:
+            continue
+        try:
+            n = int(txt)
+        except ValueError:
+            raise Refused("bad-concurrency", f"concurrency level must be an integer, got {item!r}")
+        if n < 1 or n > 64:
+            raise Refused("bad-concurrency", f"concurrency level must be between 1 and 64, got {n}")
+        if n not in out:
+            out.append(n)
+    if not out:
+        raise Refused("bad-concurrency", f"no valid concurrency levels in {spec!r}")
+    return out
+
+
+def _scrape_server_status(base_url: str, timeout: float = 3.0) -> dict | None:
+    """Best-effort read of optional server `/status` telemetry (e.g., Splash memory pressure and budget)."""
+    from .engines.splash import fetch_status, summarize_status
+    return summarize_status(fetch_status(base_url, timeout=timeout))
+
+
+def run_concurrent_bench(base_url: str, levels, rounds: int = 3, max_tokens: int = 128, seed: int = 1,
+                         timeout: float = 600.0, deadline: float | None = None) -> dict:
+    """Measure multi-stream aggregate tok/s, per-stream decode tok/s, and scheduling/TTFT stalls.
+
+    Every stream uses a pre-built seeded prompt with a fresh random prefix so prefix caches cannot hit.
+    """
+    parsed = parse_concurrency(levels)
+    if rounds < 1:
+        raise Refused("bad-rounds", f"concurrency rounds must be >= 1, got {rounds}")
+    rng = random.Random(seed + 7919)
+    plans = {}
+    for c in parsed:
+        level_rounds = []
+        for _rnd in range(rounds):
+            prompts = []
+            for _slot in range(c):
+                task = rng.choice(CODE_TASKS)
+                ident = "_".join(rng.sample(WORDS, 2))
+                prompt = (f"Write a Python function named {ident} that can {task}. "
+                          f"Include a short docstring and two examples.")
+                prompts.append(unique_prefix() + prompt)
+            level_rounds.append(prompts)
+        plans[c] = level_rounds
+
+    out_levels: dict[str, dict] = {}
+    flags: list[str] = []
+    for c in parsed:
+        per_round = []
+        agg_samples = []
+        per_stream_samples = []
+        ttft_samples = []
+        total_failures = 0
+        total_stalls = 0
+        for rnd_idx, prompts in enumerate(plans[c]):
+            if deadline is not None and time.monotonic() > deadline:
+                raise BudgetExceeded("budget", f"time budget ended during concurrency {c} round {rnd_idx + 1}")
+            t0 = time.perf_counter()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=c) as ex:
+                futs = [ex.submit(stream_chat, base_url, prompt, max_tokens, None, 0.0, seed, timeout)
+                        for prompt in prompts]
+                results = [f.result() for f in futs]
+            wall_s = max(time.perf_counter() - t0, 1e-6)
+            ok_res = [r for r in results if r["ok"]]
+            failures = len(results) - len(ok_res)
+            total_failures += failures
+            total_tokens = sum(r["completionTokens"] or 0 for r in ok_res)
+            stream_rates = [round((r["completionTokens"] - 1) / r["decodeS"], 3)
+                            for r in ok_res if r["completionTokens"] and r["completionTokens"] >= 16 and r["decodeS"] and r["decodeS"] > 0]
+            round_ttfts = [round(r["ttftS"] * 1000.0, 2) for r in ok_res if r["ttftS"] is not None]
+            med_ttft = median(round_ttfts) if round_ttfts else None
+            max_ttft = max(round_ttfts) if round_ttfts else None
+            stall_thresh = max(1000.0, (med_ttft or 0.0) * 3.0)
+            stalls = sum(1 for t in round_ttfts if t > stall_thresh)
+            total_stalls += stalls
+            agg_tps = round(total_tokens / wall_s, 3) if ok_res and total_tokens > 0 else None
+            med_stream = round(median(stream_rates), 3) if stream_rates else None
+            if agg_tps is not None:
+                agg_samples.append(agg_tps)
+            if med_stream is not None:
+                per_stream_samples.append(med_stream)
+            if med_ttft is not None:
+                ttft_samples.append(round(med_ttft, 2))
+            if any(is_looping(r["text"]) for r in ok_res):
+                if "looping" not in flags:
+                    flags.append("looping")
+            if any((r["completionTokens"] or 0) == 0 or not (r["text"] or r["reasoning"]).strip() for r in ok_res):
+                if "idle" not in flags:
+                    flags.append("idle")
+            if failures > 0 and "failed" not in flags:
+                flags.append("failed")
+            per_round.append({
+                "round": rnd_idx,
+                "wallS": round(wall_s, 3),
+                "totalTokens": total_tokens,
+                "aggregateTokS": agg_tps,
+                "perStreamDecodeTokS": med_stream,
+                "medianTtftMs": round(med_ttft, 2) if med_ttft is not None else None,
+                "maxTtftMs": max_ttft,
+                "stalls": stalls,
+                "failures": failures,
+            })
+        all_max_ttfts = [r["maxTtftMs"] for r in per_round if r["maxTtftMs"] is not None]
+        out_levels[str(c)] = {
+            "streams": c,
+            "rounds": rounds,
+            "aggregateTokS": {"median": _round(median(agg_samples)) if agg_samples else None, "samples": agg_samples},
+            "perStreamDecodeTokS": {"median": _round(median(per_stream_samples)) if per_stream_samples else None,
+                                    "samples": per_stream_samples},
+            "ttftMs": {"median": _round(median(ttft_samples), 2) if ttft_samples else None,
+                       "max": max(all_max_ttfts) if all_max_ttfts else None},
+            "failures": total_failures,
+            "stalls": total_stalls,
+            "perRound": per_round,
+        }
+    status = _scrape_server_status(base_url)
+    if status and str(status.get("memoryPressure", "")).lower() in ("warning", "critical"):
+        if "memory-pressure" not in flags:
+            flags.append("memory-pressure")
+    return {"levels": out_levels, "flags": flags, "serverStatus": status}
+
+
 def metrics_of(result: dict) -> dict:
     """Sample lists keyed by the statistic names used by the climbing code. Each value remembers its round and prompt so the
     bootstrap can resample whole rounds and compare a prompt with itself."""
-    out = {"decode": Tagged(), "prefill": Tagged(), "ttft": Tagged()}
+    out = {"decode": Tagged(), "prefill": Tagged(), "ttft": Tagged(), "concurrent": Tagged()}
     for r in result.get("perSample", []):
         for key, col in (("decode", "decodeTokS"), ("prefill", "prefillTokS")):
             if r.get(col) is not None:
@@ -317,4 +450,10 @@ def metrics_of(result: dict) -> dict:
         if r["kind"] == "prefill" and r.get("ttftMs") is not None:
             out["ttft"].append(r["ttftMs"])
             out["ttft"].tags.append((r["round"], r["name"]))
+    conc = result.get("concurrency") or {}
+    for lvl_key, lvl in (conc.get("levels") or {}).items():
+        for r in lvl.get("perRound", []):
+            if r.get("aggregateTokS") is not None:
+                out["concurrent"].append(r["aggregateTokS"])
+                out["concurrent"].tags.append((r["round"], f"c{lvl_key}"))
     return out

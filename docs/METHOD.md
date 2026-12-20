@@ -60,8 +60,13 @@ A faster configuration that is wrong is not better.
   returned exactly.
 - **Greedy equivalence:** a change claimed lossless must give identical text at temperature 0; report the first divergence.
 - **Output sanity:** no looping, no empty or failed responses.
+- **Executable coding & tool-call quality (`--quality-gate`):** deterministic Python functions executed in isolated
+  subprocesses (`python3 -I`) plus an OpenAI tool-call check, judged baseline-relatively so faster quantisations or
+  lossy runtime flags cannot silently regress code or tool reliability.
+- **Multi-stream concurrency (`--concurrency`):** simultaneous cold-prefix requests measure aggregate tok/s,
+  per-stream decode tok/s, TTFT stalls, and server memory-pressure telemetry (`/status` when exposed).
 
-Lossy changes (quantised KV, for instance) are labelled, opt-in, and still pass the needle and sanity gates.
+Lossy changes (quantised KV, for instance) are labelled, opt-in, and still pass the needle, sanity, and enabled quality gates.
 
 ## 8. Plateau
 

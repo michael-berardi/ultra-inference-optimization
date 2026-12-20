@@ -17,13 +17,17 @@ You improve how fast one local model server runs on one machine, and you prove e
 2. `uio ceiling --gguf <file> --ctx N`: how fast decode can possibly be (bytes read per token / bandwidth),
    KV bytes per token, how many sequences fit under a memory cap. Read the printed arithmetic. If the user's
    target is above the ceiling, say so now.
-3. `uio bench --base-url <url>`: baseline. Tokens come from the server's `usage` block; every request has a
-   fresh random prefix; the result is a median over at least 6 rounds. Check `flags` (looping, failed, idle).
-4. `uio tune --profile <profile.json> --budget 45m [--target decode|prefill|ttft|balanced] [--allow lossy]`:
+3. `uio bench --base-url <url> [--concurrency 4,8] [--quality-gate]`: baseline. Tokens come from the server's
+   `usage` block; every request has a fresh random prefix; the result is a median over at least 6 rounds. Add
+   `--concurrency` to catch multi-stream scheduling/memory-pressure stalls and `--quality-gate` to run isolated
+   Python unit-test + tool-call checks. Check `flags` (looping, failed, idle, memory-pressure).
+4. `uio tune --profile <profile.json> [--engine llama.cpp|splash] --budget 45m [--target decode|prefill|ttft|balanced|concurrent] [--concurrency N] [--quality-gate] [--allow lossy]`:
    one change per experiment, control / candidate / control, accept only if the candidate beats both controls,
    the bootstrap 95% CI of the median ratio is above 1.0, and nothing else regresses by more than 3%.
    Winners must pass gates: needle retrieval at ~50% and ~100% of context, greedy equivalence for levers
-   claimed lossless, output sanity. Add `--apply` to write the changed flags into the profile's extraArgs after a confirmation round reproduces the gain (backup, atomic, 0600); read `applied` in the result.
+   claimed lossless, output sanity, and (with `--quality-gate`) baseline-relative coding + tool-call quality.
+   Add `--apply` to write the changed flags into the profile's extraArgs after a confirmation round reproduces
+   the gain (backup, atomic, 0600); read `applied` in the result.
 5. `uio climb --metric-cmd "<prints a number>" --param NAME=a,b,c --apply-cmd "<cmd with {NAME}>"` for anything
    that is not an LLM server: same statistics, same ledger, same plateau rule.
 

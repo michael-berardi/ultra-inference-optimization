@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ultra-inference-optimization"
-version = "0.3.0"
+version = "0.4.0"
 description = "Measure, bound and hill-climb the speed of a local LLM server, with evidence."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = []
-keywords = ["llm", "inference", "benchmark", "hill-climbing", "llama.cpp"]
+keywords = ["llm", "inference", "benchmark", "hill-climbing", "llama.cpp", "splash"]
 
 [project.urls]
 Source = "https://github.com/michael-berardi/ultra-inference-optimization"

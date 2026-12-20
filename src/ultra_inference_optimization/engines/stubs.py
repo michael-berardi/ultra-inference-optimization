@@ -9,7 +9,7 @@ from .base import Engine
 class _Stub(Engine):
     def _refuse(self, *a, **k):
         raise Refused("engine-not-implemented",
-                      f"engine {self.name!r} is a documented stub in {__version__}: tuning supports llama.cpp only "
+                      f"engine {self.name!r} is a documented stub in {__version__}: tuning supports llama.cpp and splash "
                       f"(use `uio climb` for a generic metric)")
 
     info = baseline_args = levers = start = _refuse

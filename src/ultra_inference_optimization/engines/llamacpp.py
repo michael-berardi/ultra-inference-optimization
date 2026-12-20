@@ -294,6 +294,8 @@ class LlamaCppEngine(Engine):
 
     def build_command(self, profile: dict, args: list[str], port: int) -> list[str]:
         src = (profile.get("source") or {}).get("path")
+        if not isinstance(src, str) or not src:
+            raise Refused("bad-profile", "llama.cpp profile needs source.path (the GGUF file)")
         ctx = profile.get("ctx")
         cmd = [self.require_binary(), "-m", str(src)]
         if ctx:

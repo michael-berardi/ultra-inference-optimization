@@ -30,14 +30,14 @@ irm https://github.com/michael-berardi/ultra-inference-optimization/releases/lat
 
 The installer downloads the release wheel with `SHA256SUMS`, verifies its SHA-256 before installing anything, and uses
 `uv` or `pipx` when present; otherwise it creates a private venv under `~/.local/share/uio`. It writes a managed shim at
-`~/.local/bin/uio` and never overwrites a `uio` it did not install. Set `UIO_VERSION=0.3.0` to pin a release or
+`~/.local/bin/uio` and never overwrites a `uio` it did not install. Set `UIO_VERSION=0.4.0` to pin a release or
 `UIO_RELEASE_BASE` to test against a local release directory.
 
 Other ways to install a pinned release (works without a checkout):
 
 ```sh
-DO_NOT_TRACK=1 uv tool install "git+https://github.com/michael-berardi/ultra-inference-optimization@v0.3.0"
-# or: DO_NOT_TRACK=1 pipx install "git+https://github.com/michael-berardi/ultra-inference-optimization@v0.3.0"
+DO_NOT_TRACK=1 uv tool install "git+https://github.com/michael-berardi/ultra-inference-optimization@v0.4.0"
+# or: DO_NOT_TRACK=1 pipx install "git+https://github.com/michael-berardi/ultra-inference-optimization@v0.4.0"
 ```
 
 From a checkout (offline; copies the source tree next to `install.sh`):
@@ -56,8 +56,8 @@ Every command prints one JSON object on stdout (`--human` for text). Exit codes:
 | --- | --- |
 | `uio probe` | chip, memory, cores, power state, measured memory bandwidth (method named), installed engines |
 | `uio ceiling --gguf F [--ctx N] [--bandwidth GBs] [--draft-accept a --draft-n k] [--tflops T]` | theoretical decode / prefill ceilings, KV bytes per token, sequences under a memory cap, arithmetic printed |
-| `uio bench --base-url URL [--samples 6] [--panel default\|FILE] [--long-context]` | decode tok/s, prefill tok/s, TTFT, draft acceptance, sanity flags |
-| `uio tune --profile P.json [--budget 45m] [--target decode\|prefill\|ttft\|balanced] [--allow lossless\|lossy] [--apply]` | launches its own `llama-server`, hill-climbs the lever catalog, gates the winner |
+| `uio bench --base-url URL [--samples 6] [--panel default\|FILE] [--long-context] [--concurrency 4,8] [--quality-gate]` | decode tok/s, prefill tok/s, TTFT, draft acceptance, multi-stream aggregate tok/s, optional coding/tool quality gate |
+| `uio tune --profile P.json [--engine llama.cpp\|splash] [--budget 45m] [--target decode\|prefill\|ttft\|balanced\|concurrent] [--concurrency N] [--quality-gate] [--allow lossless\|lossy] [--apply]` | launches its own server (`llama-server` or `splash`), hill-climbs the lever catalog, gates the winner |
 | `uio climb --metric-cmd C --param NAME=v1,v2 --apply-cmd C` | the same statistics for any numeric metric |
 | `uio update [--check] [--skip] [--auto on\|off\|status] [--rollback]` | install the latest release (see [Updates](#updates)) |
 

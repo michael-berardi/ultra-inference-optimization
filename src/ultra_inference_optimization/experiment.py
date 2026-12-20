@@ -9,8 +9,9 @@ MIN_GAIN = 0.02          # a win must also be at least this large, not just stat
 MAX_REGRESSION = 0.03    # no other metric may get worse than this
 
 # name -> higher is better
-METRIC_DIRECTION = {"decode": True, "prefill": True, "ttft": False}
-TARGETS = {"decode": ["decode"], "prefill": ["prefill"], "ttft": ["ttft"], "balanced": ["decode", "prefill"]}
+METRIC_DIRECTION = {"decode": True, "prefill": True, "ttft": False, "concurrent": True}
+TARGETS = {"decode": ["decode"], "prefill": ["prefill"], "ttft": ["ttft"],
+           "balanced": ["decode", "prefill"], "concurrent": ["concurrent"]}
 
 
 def pool(runs: Sequence[Mapping[str, Sequence[float]]]) -> dict[str, list[float]]:

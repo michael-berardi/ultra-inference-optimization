@@ -6,7 +6,7 @@ import json
 import signal
 import sys
 
-from . import __version__, bench, ceiling, climb, gguf, probe, sysinfo, update
+from . import __version__, bench, ceiling, climb, gates, gguf, probe, sysinfo, update
 from .engines import get_engine
 from .errors import Failed, Refused, UioError
 from .util import parse_duration
@@ -40,7 +40,7 @@ def emit(obj, human: bool) -> None:
 
 
 def cmd_probe(a):
-    return probe.probe(measure=not a.no_measure, llama_server=a.llama_server)
+    return probe.probe(measure=not a.no_measure, llama_server=a.llama_server, splash=a.splash)
 
 
 def cmd_ceiling(a):
@@ -60,6 +60,15 @@ def cmd_ceiling(a):
 def cmd_bench(a):
     panel = bench.load_panel(a.panel, a.seed, a.long_context, a.long_words)
     res = bench.run_bench(a.base_url, a.samples, panel, a.seed, a.long_context, timeout=a.timeout)
+    if a.concurrency:
+        conc = bench.run_concurrent_bench(a.base_url, a.concurrency, rounds=a.concurrency_rounds,
+                                          seed=a.seed, timeout=a.timeout)
+        res["concurrency"] = conc
+        for fl in conc.get("flags", []):
+            if fl not in res["flags"]:
+                res["flags"].append(fl)
+    if a.quality_gate:
+        res["qualityGate"] = gates.quality_gate(a.base_url, timeout=a.timeout)
     if not res["decodeTokS"]["samples"] and not res["prefillTokS"]["samples"]:
         res["error"] = "no successful samples"
         raise _BenchFailed(res)
@@ -87,12 +96,18 @@ def parse_launch_args(text):
 
 def cmd_tune(a):
     from .tune import Tuner
-    eng = get_engine(a.engine, binary=a.llama_server) if a.engine == "llama.cpp" else get_engine(a.engine)
+    if a.engine == "llama.cpp":
+        eng = get_engine(a.engine, binary=a.llama_server)
+    elif a.engine == "splash":
+        eng = get_engine(a.engine, binary=a.splash)
+    else:
+        eng = get_engine(a.engine)
     from pathlib import Path
     t = Tuner(a.profile, eng, target=a.target, allow=a.allow, budget_s=parse_duration(a.budget),
               workdir=Path(a.workdir) if a.workdir else None, apply=a.apply, samples=a.samples,
               mem_cap_bytes=a.mem_cap_gb * 1024 ** 3 if a.mem_cap_gb else None, bandwidth_gbs=a.bandwidth,
-              min_gain=a.min_gain, gpu_busy_max=a.gpu_busy_max, launch_args=parse_launch_args(a.launch_args))
+              min_gain=a.min_gain, gpu_busy_max=a.gpu_busy_max, launch_args=parse_launch_args(a.launch_args),
+              concurrency=a.concurrency, quality_gate=a.quality_gate)
     return t.tune()
 
 
@@ -116,6 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("probe", help="machine facts, measured memory bandwidth, installed engines")
     s.add_argument("--no-measure", action="store_true", help="skip the bandwidth probe")
     s.add_argument("--llama-server")
+    s.add_argument("--splash")
     s.set_defaults(fn=cmd_probe)
 
     s = sub.add_parser("ceiling", help="theoretical decode/prefill ceilings from a GGUF header")
@@ -138,14 +154,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--long-context", action="store_true")
     s.add_argument("--long-words", type=int, default=6000)
     s.add_argument("--timeout", type=float, default=600.0)
+    s.add_argument("--concurrency", help="multi-stream concurrency level(s), e.g. 4 or 4,8")
+    s.add_argument("--concurrency-rounds", type=int, default=3, help="rounds per concurrency level (default 3)")
+    s.add_argument("--quality-gate", action="store_true", help="run executable Python coding + tool-call quality gate")
     s.set_defaults(fn=cmd_bench)
 
     s = sub.add_parser("tune", help="hill-climb a local server's launch arguments")
     s.add_argument("--profile", required=True)
     s.add_argument("--engine", default="llama.cpp")
     s.add_argument("--llama-server")
+    s.add_argument("--splash")
     s.add_argument("--budget", default="45m")
-    s.add_argument("--target", default="decode", choices=["decode", "prefill", "ttft", "balanced"])
+    s.add_argument("--target", default="decode", choices=["decode", "prefill", "ttft", "balanced", "concurrent"])
+    s.add_argument("--concurrency", type=int, help="multi-stream concurrency level to measure (defaults to 4 for --target concurrent)")
+    s.add_argument("--quality-gate", action="store_true", help="require executable coding + tool-call quality non-regression")
     s.add_argument("--allow", default="lossless", choices=["lossless", "lossy"])
     s.add_argument("--workdir")
     s.add_argument("--apply", action="store_true")

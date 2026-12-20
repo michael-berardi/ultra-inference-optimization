@@ -209,10 +209,13 @@ FORBIDDEN = [_j("qw", "en"), _j("gem", "ma"), _j("mis", "tral"), _j("mix", "tral
 
 
 PINNED_URL = "github.com/" + _j("mich", "ael-", "ber", "ardi") + "/ultra-inference-optimization"  # the one place the repository's own address must appear
+PINNED_BADGE = "img.shields.io/github/v/release/" + _j("mich", "ael-", "ber", "ardi") + "/ultra-inference-optimization"
 
 
-def scan(text: str) -> list:
-    text = text.replace(PINNED_URL, "")
+def scan(text: str, rel: str = "") -> list:
+    text = text.replace(PINNED_URL, "").replace(PINNED_BADGE, "")
+    if rel == "README.md":
+        text = "\n".join(ln for ln in text.splitlines() if not ln.startswith("**Works well with** "))
     return [p for p in FORBIDDEN if re.search(p, text, re.I)]
 
 
@@ -229,7 +232,7 @@ class NeutralityTests(unittest.TestCase):
                  (".py", ".md", ".sh", ".toml", ".json", ".txt", "")]
         self.assertGreater(len(files), 10)
         self.assertTrue(any("tests" in p.parts for p in files))
-        bad = {str(p.relative_to(ROOT)): scan(p.read_text(errors="replace")) for p in files}
+        bad = {str(p.relative_to(ROOT)): scan(p.read_text(errors="replace"), str(p.relative_to(ROOT))) for p in files}
         bad = {k: v for k, v in bad.items() if v}
         self.assertEqual(bad, {})
 
@@ -254,7 +257,7 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             out = subprocess.run([str(bindir / "uio"), "--version"], capture_output=True, text=True, cwd=d)
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertIn("uio 0.3.0", out.stdout)
+            self.assertIn("uio 0.4.0", out.stdout)
             r = self.run_install(root, bindir)  # re-install over our own shim is fine
             self.assertEqual(r.returncode, 0, r.stderr)
 

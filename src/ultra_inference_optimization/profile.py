@@ -18,8 +18,9 @@ def load_profile(path: str) -> dict:
             data = json.load(fh)
     except (OSError, ValueError) as e:
         raise Refused("bad-profile", f"cannot read profile {path}: {e}")
-    if not isinstance((data.get("source") or {}).get("path"), str):
-        raise Refused("bad-profile", "profile needs source.path (the model file)")
+    src = data.get("source") or {}
+    if not (isinstance(src.get("path"), str) and src["path"]) and not (isinstance(src.get("spec"), str) and src["spec"]):
+        raise Refused("bad-profile", "profile needs source.path (model file or directory) or source.spec")
     if not isinstance(data.get("ctx"), int) or data["ctx"] <= 0:
         raise Refused("bad-profile", "profile needs an integer ctx")
     extra = data.get("extraArgs", [])

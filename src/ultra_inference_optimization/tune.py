@@ -35,6 +35,7 @@ class Run:
         self.finished = time.monotonic()
         self.watchdog = False
         self.needle = None
+        self.quality = None
         self.peak = 0
         self.min_free = None
 
@@ -49,12 +50,20 @@ class Tuner:
                  mem_cap_bytes: float | None = None, bandwidth_gbs: float | None = None,
                  headroom_bytes: int = 2 * GIB, levers=None, preflight=True, seed=1, control_max_age_s=900.0,
                  gpu_busy_max: float = 60.0, launch_args: list[str] | None = None,
-                 min_free_bytes: float = 512 * MIB):
+                 min_free_bytes: float = 512 * MIB, concurrency: int | None = None,
+                 quality_gate: bool = False):
         self.gpu_busy_max = gpu_busy_max
         self.min_free_bytes = min_free_bytes
         self.deadline = None
         self.control_gap_seen = None
         self.baseline_needle = None
+        self.baseline_quality = None
+        if target == "concurrent" and concurrency is None:
+            concurrency = 4
+        if concurrency is not None:
+            concurrency = bench.parse_concurrency([concurrency])[0]
+        self.concurrency = concurrency
+        self.quality_gate = bool(quality_gate)
         self.launch_args = list(launch_args or [])
         self.gpu_background = None
         if target not in TARGETS:
@@ -86,16 +95,19 @@ class Tuner:
         self.skipped: list = []
 
     # ---- preconditions ------------------------------------------------------------------
-    def preflight(self, g: gguf.GGUF):
+    def preflight(self, g: gguf.GGUF | None):
         self.env0 = sysinfo.check_power()
         port = self.profile.get("port")
         if isinstance(port, int) and sysinfo.port_in_use(port):
             raise Refused("port-busy", f"the profile's port {port} is in use: stop that server first")
         self.gpu_background = sysinfo.check_gpu_idle(self.gpu_busy_max)
         free = sysinfo.free_memory_bytes()
-        need = g.file_size + ceiling.kv_bytes_per_token(g) * self.profile["ctx"] + self.headroom
-        if free is not None and free < need:
-            raise Refused("low-memory", f"free memory {free / GIB:.1f} GiB is below model+KV+headroom {need / GIB:.1f} GiB")
+        if g is not None:
+            need = g.file_size + ceiling.kv_bytes_per_token(g) * self.profile["ctx"] + self.headroom
+            if free is not None and free < need:
+                raise Refused("low-memory", f"free memory {free / GIB:.1f} GiB is below model+KV+headroom {need / GIB:.1f} GiB")
+        elif free is not None and free < self.headroom:
+            raise Refused("low-memory", f"free memory {free / GIB:.1f} GiB is below headroom {self.headroom / GIB:.1f} GiB")
 
     def env_ok_after(self):
         now = sysinfo.read_power()
@@ -110,14 +122,15 @@ class Tuner:
         log(text)
 
     def metric_list(self, available: dict) -> tuple[list, list]:
-        names = [n for n in ("decode", "prefill", "ttft") if available.get(n)]
+        names = [n for n in ("decode", "prefill", "ttft", "concurrent") if available.get(n)]
         target = [(n, METRIC_DIRECTION[n]) for n in TARGETS[self.target_name] if n in names]
         if not target:
             raise Failed("no-target-samples", f"the panel produced no samples for target {self.target_name}")
         guard = [(n, METRIC_DIRECTION[n]) for n in names if n not in [t[0] for t in target]]
         return target, guard
 
-    def run_config(self, args, role, lever=None, variant=None, needle=False, needle_only=False, budgeted=True) -> Run:
+    def run_config(self, args, role, lever=None, variant=None, needle=False, needle_only=False,
+                   budgeted=True, quality=False) -> Run:
         if budgeted and self.deadline is not None and time.monotonic() >= self.deadline:
             raise BudgetExceeded("budget", "time budget ended")
         rid = next(self.ids)
@@ -152,12 +165,23 @@ class Tuner:
             if not needle_only:
                 res = bench.run_bench(server.base_url, self.samples, bench.build_panel(self.seed), self.seed,
                                       deadline=deadline)
+                if self.concurrency:
+                    conc_rounds = max(self.samples, 3) if self.target_name == "concurrent" else 3
+                    conc = bench.run_concurrent_bench(server.base_url, [self.concurrency], rounds=conc_rounds,
+                                                      seed=self.seed, deadline=deadline)
+                    res["concurrency"] = conc
+                    for fl in conc.get("flags", []):
+                        if fl not in res["flags"]:
+                            res["flags"].append(fl)
                 run.result, run.metrics, run.flags = res, bench.metrics_of(res), res["flags"]
                 run.greedy = gates.greedy_outputs(server.base_url)
             if needle:
                 run.needle = gates.needle_gate(server.base_url, self.profile["ctx"], deadline=deadline)
-            run.ok = "failed" not in run.flags and "looping" not in run.flags and \
-                (needle_only or bool(run.metrics.get("decode")))
+            if quality:
+                run.quality = gates.quality_gate(server.base_url, deadline=deadline)
+            has_primary = bool(run.metrics.get("decode")) or (
+                self.target_name == "concurrent" and bool(run.metrics.get("concurrent")))
+            run.ok = "failed" not in run.flags and "looping" not in run.flags and (needle_only or has_primary)
             if not run.ok:
                 run.error = f"run flagged {run.flags or 'no decode samples'}"
         except (EnvironmentChanged, BudgetExceeded):
@@ -195,14 +219,25 @@ class Tuner:
         eq = gates.compare_greedy(control.greedy, cand.greedy)
         gate["greedyEquivalence"] = {**eq, "required": lever.lossless}
         gate["greedyEquivalence"]["passed"] = eq["equal"] or not lever.lossless
-        nd = self.run_config(cand_args, "gate", lever.name, None, needle=True, needle_only=True)
+        nd = self.run_config(cand_args, "gate", lever.name, None, needle=True, needle_only=True,
+                             quality=self.quality_gate)
         gate["needle"] = nd.needle or {"passed": False, "trials": [], "error": nd.error}
         # no worse than the unchanged baseline measured once at the start (a model that cannot find the needle at all is
         # not held against the candidate, but may not do worse than it did)
         gate["needle"]["baseline"] = None if not self.baseline_needle else {
             k: self.baseline_needle.get(k) for k in ("exact", "total", "score")}
         gate["needle"]["passed"] = gates.needle_no_worse(gate["needle"], self.baseline_needle)
-        gate["passed"] = gate["sanity"]["passed"] and gate["greedyEquivalence"]["passed"] and gate["needle"]["passed"]
+        quality_ok = True
+        if self.quality_gate:
+            gate["quality"] = nd.quality or {"passed": False, "code": {"tasks": []}, "error": nd.error}
+            gate["quality"]["baseline"] = None if not self.baseline_quality else {
+                "score": self.baseline_quality.get("score"),
+                "passed": self.baseline_quality.get("passed"),
+            }
+            quality_ok = gates.quality_no_worse(gate["quality"], self.baseline_quality)
+            gate["quality"]["passed"] = quality_ok
+        gate["passed"] = (gate["sanity"]["passed"] and gate["greedyEquivalence"]["passed"]
+                          and gate["needle"]["passed"] and quality_ok)
         return gate
 
     def _early_worse(self, d: dict, ratio: float) -> bool:
@@ -260,7 +295,7 @@ class Tuner:
             entry["gates"] = gate
             if not gate["passed"]:
                 entry.update(verdict="rejected-gate", accept=False, reason="a gate failed: " + ", ".join(
-                    k for k in ("sanity", "greedyEquivalence", "needle") if not gate[k]["passed"]))
+                    k for k in ("sanity", "greedyEquivalence", "needle", "quality") if k in gate and not gate[k]["passed"]))
                 self.plan_line(f"#{cand.id} {lever.name} / {variant.label}: x{d['ratio']} but {entry['reason']}")
                 return entry, ctrl2
             entry["before"], entry["after"] = summarize(ctrl2.metrics), summarize(cand.metrics)
@@ -298,9 +333,7 @@ class Tuner:
     def tune(self) -> dict:
         if self.default_workdir:
             prune_runs()  # keep only the newest ten default run folders, including their logs
-        g = gguf.read_gguf(self.profile["source"]["path"]) if self._model_exists() else None
-        if g is None:
-            raise Refused("model-not-found", f"source.path does not exist: {self.profile['source']['path']}")
+        g = self._load_model_gguf()
         if self.do_preflight:
             self.preflight(g)
         else:
@@ -314,7 +347,24 @@ class Tuner:
 
     def _model_exists(self):
         import os
-        return os.path.isfile(self.profile["source"]["path"])
+        path = (self.profile.get("source") or {}).get("path")
+        return isinstance(path, str) and os.path.isfile(path)
+
+    def _load_model_gguf(self):
+        import os
+        src = self.profile.get("source") or {}
+        path = src.get("path")
+        if self._model_exists():
+            try:
+                return gguf.read_gguf(path)
+            except Failed:
+                if getattr(self.engine, "name", "") == "splash":
+                    return None
+                raise
+        if getattr(self.engine, "name", "") == "splash":
+            if (isinstance(path, str) and os.path.isdir(path)) or (isinstance(src.get("spec"), str) and src["spec"]):
+                return None
+        raise Refused("model-not-found", f"source.path does not exist: {path}")
 
     @staticmethod
     def _draft_n(args: list[str]) -> int | None:
@@ -325,8 +375,14 @@ class Tuner:
     @staticmethod
     def _kv_types(args) -> tuple[str, str]:
         from .engines.llamacpp import get_value
-        kk = get_value(args, ("-ctk", "--cache-type-k")) or "f16"
-        kv = get_value(args, ("-ctv", "--cache-type-v")) or "f16"
+        kk = get_value(args, ("-ctk", "--cache-type-k"))
+        kv = get_value(args, ("-ctv", "--cache-type-v"))
+        if not kk and not kv:
+            sf = get_value(args, ("--kv-format",))
+            mapped = {"int8": "q8_0", "bf16": "bf16", "nvfp4": "q4_0"}.get((sf or "").lower())
+            if mapped:
+                kk = kv = mapped
+        kk, kv = kk or "f16", kv or "f16"
         return (kk if kk in ceiling.KV_BYTES else "f16", kv if kv in ceiling.KV_BYTES else "f16")
 
     @staticmethod
@@ -363,17 +419,22 @@ class Tuner:
             raise Refused("no-bandwidth", "memory bandwidth could not be measured; pass --bandwidth <GB/s>")
         ctx = self.profile["ctx"]
         baseline_kv_k, baseline_kv_v = self._kv_types(self.engine.baseline_args(self.profile))
-        cap = ceiling.compute(g, bw, ctx=min(ctx, 1024), kv_type=baseline_kv_k, kv_type_v=baseline_kv_v, cap_bytes=self.mem_cap)
-        ceil_full = ceiling.compute(g, bw, ctx=ctx, kv_type=baseline_kv_k, kv_type_v=baseline_kv_v, cap_bytes=self.mem_cap)
-        write_json(self.workdir / "ceiling.json", ceil_full)
-        append_text(self.workdir / "THEORY.md", "# Theory: ceilings\n\nBandwidth used: %s GB/s\n\n%s\n" %
-                    (bw, "\n".join("- " + a for a in cap["arithmetic"])))
+        if g is not None:
+            cap = ceiling.compute(g, bw, ctx=min(ctx, 1024), kv_type=baseline_kv_k, kv_type_v=baseline_kv_v, cap_bytes=self.mem_cap)
+            ceil_full = ceiling.compute(g, bw, ctx=ctx, kv_type=baseline_kv_k, kv_type_v=baseline_kv_v, cap_bytes=self.mem_cap)
+            write_json(self.workdir / "ceiling.json", ceil_full)
+            append_text(self.workdir / "THEORY.md", "# Theory: ceilings\n\nBandwidth used: %s GB/s\n\n%s\n" %
+                        (bw, "\n".join("- " + a for a in cap["arithmetic"])))
+        else:
+            cap = ceil_full = None
+            append_text(self.workdir / "THEORY.md", f"# Theory: ceilings\n\nBandwidth used: {bw} GB/s\n\n"
+                        "- Non-GGUF model directory or hub spec: GGUF weight ceiling skipped.\n")
         append_text(self.plan, f"# Tuning plan\n\n- started {now_iso()}\n- target: {self.target_name}; allow: {self.allow}; "
                                f"budget {self.budget_s:.0f}s; samples {self.samples}; min gain {self.min_gain}\n"
                                f"- profile: {self.profile_path}\n\n## Experiments\n\n")
         baseline_args = self.engine.baseline_args(self.profile)
         t_base = time.monotonic()
-        base = self.run_config(baseline_args, "baseline", needle=True, budgeted=False)
+        base = self.run_config(baseline_args, "baseline", needle=True, budgeted=False, quality=self.quality_gate)
         if self.apply:
             # Reserve the confirmation round (4 runs without gates) inside the budget, so --apply never runs past it.
             per_run = max(30.0, (time.monotonic() - t_base) / 3.0)
@@ -381,6 +442,7 @@ class Tuner:
         if not base.ok:
             raise Failed("baseline-failed", base.error or "baseline run failed")
         self.baseline_needle = base.needle
+        self.baseline_quality = base.quality
         target, guard = self.metric_list(base.metrics)
         best_args, best_run = list(baseline_args), base
         self.plan_line(f"baseline #{base.id}: {summarize(base.metrics)}; needle "
@@ -448,30 +510,39 @@ class Tuner:
         if argmap.same_args(best_args, baseline_args):
             best_final = base_final  # nothing changed: "after" is the baseline itself, not a later control's draw
         base_s, best_s = summarize(base_final), summarize(best_final)
-        trio = lambda x: {k: x.get(k) for k in ("decode", "prefill", "ttft")}
+        metric_keys = ("decode", "prefill", "ttft", "concurrent") if self.concurrency else ("decode", "prefill", "ttft")
+        trio = lambda x: {k: x.get(k) for k in metric_keys}
         acceptance = best_run.result.get("draftAcceptance")
-        # The comparison ceiling is on the same basis as the benchmark: short prompts (so KV at 1024 tokens, not the full
-        # context), the KV cache type the server really runs, and the speculative ceiling only when acceptance was measured.
-        kv_type = self._kv_type(best_args)
-        ceil_best = self._ceilings(g, bw, min(ctx, 1024), best_args, acceptance, kv_type)
-        spec = ceil_best["decodeTokS"].get("speculative")
-        denom = spec if (acceptance is not None and spec) else ceil_best["decodeTokS"]["weightsOnly"]
-        pct = round(100 * best_s["decode"] / denom, 1) if best_s.get("decode") and denom else None
         ceiling_note = None
-        from .engines.llamacpp import SPEC_FLAGS, has_flag
-        no_spec_max = max([r.metrics_median("decode") for r in self.all_runs if not has_flag(r.args, SPEC_FLAGS)] or [0.0])
-        if pct is not None and (pct > 100.0 or (no_spec_max and no_spec_max > ceil_best["decodeTokS"]["weightsOnly"])):
-            # A measured decode above its own ceiling means the bandwidth figure is too low (a CPU copy probe on unified
-            # memory reads well below what the GPU streams): report no percentage rather than an impossible one.
-            ceiling_note = (f"ceiling unreliable: measured decode exceeds the ceiling computed from {bw} GB/s; pass --bandwidth "
-                            "with the device's real memory bandwidth")
-            pct = None
+        pct = None
+        spec = None
+        denom = None
+        if g is not None and cap is not None and ceil_full is not None:
+            # The comparison ceiling is on the same basis as the benchmark: short prompts (so KV at 1024 tokens, not the full
+            # context), the KV cache type the server really runs, and the speculative ceiling only when acceptance was measured.
+            kv_type = self._kv_type(best_args)
+            ceil_best = self._ceilings(g, bw, min(ctx, 1024), best_args, acceptance, kv_type)
+            spec = ceil_best["decodeTokS"].get("speculative")
+            denom = spec if (acceptance is not None and spec) else ceil_best["decodeTokS"]["weightsOnly"]
+            pct = round(100 * best_s["decode"] / denom, 1) if best_s.get("decode") and denom else None
+            from .engines.llamacpp import SPEC_FLAGS, has_flag
+            no_spec_max = max([r.metrics_median("decode") for r in self.all_runs if not has_flag(r.args, SPEC_FLAGS)] or [0.0])
+            if pct is not None and (pct > 100.0 or (no_spec_max and no_spec_max > ceil_best["decodeTokS"]["weightsOnly"])):
+                # A measured decode above its own ceiling means the bandwidth figure is too low (a CPU copy probe on unified
+                # memory reads well below what the GPU streams): report no percentage rather than an impossible one.
+                ceiling_note = (f"ceiling unreliable: measured decode exceeds the ceiling computed from {bw} GB/s; pass --bandwidth "
+                                "with the device's real memory bandwidth")
+                pct = None
+            ceiling_block = {"decodeTokS": ceil_best["decodeTokS"], "kvBytesPerToken": ceil_full["kvBytesPerToken"],
+                             "maxSequencesUnderCap": ceil_full["maxSequencesUnderCap"], "bandwidthGBs": bw,
+                             "draftAcceptance": acceptance,
+                             "percentOfDecodeCeiling": (round(100 * best_s["decode"] / cap["decodeTokS"]["weightsOnly"], 1)
+                                                        if best_s.get("decode") and cap["decodeTokS"]["weightsOnly"] else None)}
+        else:
+            ceiling_block = None
+            ceiling_note = "no single GGUF file in profile; theoretical weight ceiling skipped"
         out = {"baseline": {"args": baseline_args, **trio(base_s)}, "best": {"args": best_args, **trio(best_s)},
-               "ceiling": {"decodeTokS": ceil_best["decodeTokS"], "kvBytesPerToken": ceil_full["kvBytesPerToken"],
-                           "maxSequencesUnderCap": ceil_full["maxSequencesUnderCap"], "bandwidthGBs": bw,
-                           "draftAcceptance": acceptance,
-                           "percentOfDecodeCeiling": (round(100 * best_s["decode"] / cap["decodeTokS"]["weightsOnly"], 1)
-                                                      if best_s.get("decode") and cap["decodeTokS"]["weightsOnly"] else None)},
+               "ceiling": ceiling_block,
                "percentOfCeiling": pct, "ceilingNote": ceiling_note,
                "bestArgs": best_args, "accepted": self.accepted, "rejected": self.rejected, "skipped": self.skipped,
                "plateau": plateau, "stoppedBecause": stop, "stopReason": stop, "workdir": str(self.workdir),
