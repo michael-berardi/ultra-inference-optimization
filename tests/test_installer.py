@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 OWNER_MARKER = "# uio-installed: managed by ultra-inference-optimization install.sh\n"
 
 
@@ -222,7 +222,7 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse((bindir / "uio").exists())
 
     def test_non_numeric_version_is_rejected(self):
-        release = self.rename_wheel_in_sums("bad-version-release", "-0.2.0-", "-v0.2.0-")
+        release = self.rename_wheel_in_sums("bad-version-release", "-0.3.0-", "-v0.3.0-")
         proc, _, bindir = self.run_installer("venv", release_dir=release)
         self.assertNotEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
         self.assertIn("bad version", proc.stderr)

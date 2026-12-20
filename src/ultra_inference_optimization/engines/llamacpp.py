@@ -62,8 +62,27 @@ def set_bare(args: list[str], names: tuple[str, ...]) -> list[str]:
     return drop(args, names, takes_value=False) + [names[0]]
 
 
-SPEC_FLAGS = ("--spec-draft-n-max", "--draft-max", "--draft", "--draft-n", "--spec-type", "-md", "--model-draft",
-              "--spec-draft-n-min", "--draft-min", "--spec-draft-p-min", "--draft-p-min", "--spec-ngram-size-n")
+SPEC_FLAGS = (
+    "--spec-draft-n-max", "--draft-max", "--draft", "--draft-n", "--spec-type",
+    "-md", "--model-draft", "--spec-draft-model",
+    "--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft",
+    "--spec-draft-device", "-devd", "--device-draft",
+    "--spec-draft-threads", "-td", "--threads-draft",
+    "--spec-draft-threads-batch", "-tbd", "--threads-batch-draft",
+    "--spec-draft-override-tensor", "-otd", "--override-tensor-draft",
+    "--spec-draft-prio", "--prio-draft", "--spec-draft-poll", "--poll-draft",
+    "--spec-draft-n-cpu-moe", "--spec-draft-ncmoe", "-ncmoed", "--n-cpu-moe-draft",
+    "--spec-draft-n-min", "--draft-min", "--spec-draft-p-min", "--draft-p-min",
+    "--spec-draft-p-split", "--draft-p-split", "--spec-ngram-size-n",
+    "--spec-busy-max", "--spec-draft-n-ubatch", "--spec-draft-sampling",
+    "--spec-draft-type-k", "-ctkd", "--cache-type-k-draft",
+    "--spec-draft-type-v", "-ctvd", "--cache-type-v-draft",
+    "--spec-draft-ngl", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft",
+)
+SPEC_BARE_FLAGS = (
+    "--spec-draft-backend-sampling", "--no-spec-draft-backend-sampling",
+    "--spec-draft-cpu-moe", "-cmoed", "--cpu-moe-draft",
+)
 
 
 def help_lists(help_text: str, flag: str) -> bool:
@@ -96,23 +115,39 @@ def catalog(help_text: str, baseline: list[str], machine: dict, model_bytes: int
         return lv
 
     # 1. speculative decoding: only meaningful when the baseline already has a draft source
+    draft_lengths = [2, 3, 4, 5, 6, 8, 12, 16]
+    dpath = get_value(baseline, ("-md", "--model-draft", "--spec-draft-model"))
+    if dpath and os.path.isfile(dpath):
+        try:
+            from .. import gguf as _gguf
+            bs = _gguf.read_gguf(dpath).draft_block_size
+            if bs and bs > 1:
+                max_n = bs - 1
+                draft_lengths = sorted({n for n in draft_lengths if n <= max_n} | {max_n})
+        except Exception:
+            pass
     sv = [Variant(f"--spec-draft-n-max {n}", (lambda a, n=n: set_value(a, ("--spec-draft-n-max",), n)))
-          for n in (2, 3, 4, 6, 8, 12, 16)]
-    sv.append(Variant("speculation off", lambda a: drop(a, SPEC_FLAGS)))
+          for n in draft_lengths]
+    sv.append(Variant("speculation off", lambda a: drop(drop(a, SPEC_FLAGS), SPEC_BARE_FLAGS, takes_value=False)))
     lv = need(Lever("speculative-draft-length", sv, True, "sweep draft length or switch speculation off"),
               "--spec-draft-n-max")
     if not lv.skip_reason and not has_flag(baseline, SPEC_FLAGS):
         lv.skip_reason = "baseline has no speculative draft source to sweep"
     levers.append(lv)
 
-    # 1b. adaptive draft length: stop drafting when the draft's own confidence falls below p-min. With partial acceptance a fixed
-    #     draft length wastes the drafted tail (each rejected draft token costs a draft step and verify width).
+    # 1b. adaptive draft length and concurrency gating for speculative decoding.
     if has_flag(baseline, SPEC_FLAGS):
         pv = [Variant(f"--spec-draft-p-min {p}", (lambda a, p=p: set_value(a, ("--spec-draft-p-min", "--draft-p-min"), p)))
               for p in ("0.5", "0.7", "0.85")]
         levers.append(need(Lever("speculative-confidence-cutoff", pv, True,
                                  "draft only while the draft is confident; target verification keeps output identical"),
                            "--spec-draft-p-min"))
+        # Pause speculative drafting when multiple slots already saturate batching.
+        if help_lists(help_text, "--spec-busy-max"):
+            bv = [Variant(f"--spec-busy-max {n}", (lambda a, n=n: set_value(a, ("--spec-busy-max",), n)))
+                  for n in (1, 2, 3, 0)]
+            levers.append(Lever("speculative-busy-limit", bv, True,
+                                "pause speculative drafting once more than N slots are busy"))
         # Draft-side sampling on the accelerator (a CPU sampler costs milliseconds per step).
         levers.append(need(Lever("draft-backend-sampling",
                                  [Variant("--spec-draft-backend-sampling", lambda a: set_bare(a, ("--spec-draft-backend-sampling",)))],
@@ -152,7 +187,17 @@ def catalog(help_text: str, baseline: list[str], machine: dict, model_bytes: int
 
     # 6. host prompt cache
     levers.append(need(Lever("cache-ram", [Variant(f"--cache-ram {n}", (lambda a, n=n: set_value(a, ("--cache-ram",), n)))
-                                          for n in (0, 1024, 4096)], True, "MiB of host RAM for prompt-cache reuse"), "--cache-ram"))
+                                          for n in (0, 1536, 4096)], True, "MiB of host RAM for prompt-cache reuse"), "--cache-ram"))
+    if help_lists(help_text, "--cache-idle-slots") and help_lists(help_text, "--no-cache-idle-slots"):
+        levers.append(Lever("cache-idle-slots", [
+            Variant("--no-cache-idle-slots", lambda a: set_bare(drop(a, ("--cache-idle-slots",), takes_value=False), ("--no-cache-idle-slots",))),
+            Variant("--cache-idle-slots", lambda a: set_bare(drop(a, ("--no-cache-idle-slots",), takes_value=False), ("--cache-idle-slots",))),
+        ], True, "whether idle slots serialize their state into the host prompt cache"))
+    if help_lists(help_text, "--poll"):
+        levers.append(Lever("cpu-poll", [
+            Variant(f"--poll {p}", (lambda a, p=p: set_value(a, ("--poll",), p)))
+            for p in (0, 50, 100)
+        ], True, "CPU thread-pool polling aggressiveness during accelerator handoff"))
 
     # 7. parallel slots
     levers.append(need(Lever("parallel-slots", [Variant(f"-np {n}", (lambda a, n=n: set_value(a, ("-np", "--parallel"), n)))

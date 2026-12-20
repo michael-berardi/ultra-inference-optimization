@@ -257,7 +257,8 @@ def measure_bandwidth(seconds: float = 1.0, procs: int | None = None) -> dict:
         return {"memBandwidthGBs": None, "method": "stdlib memcpy worker processes failed"}
     gbs = moved / max(dts) / 1e9
     return {"memBandwidthGBs": round(gbs, 1),
-            "method": f"stdlib memcpy, {len(dts)} worker processes x 64 MiB, {seconds:.1f}s, read-equivalent (lower bound)"}
+            "bandwidthScope": "host-cpu",
+            "method": f"stdlib memcpy, {len(dts)} worker processes x 64 MiB, {seconds:.1f}s, read-equivalent (CPU lower bound; pass --bandwidth for GPU peak)"}
 
 
 # ---- machine -----------------------------------------------------------------------

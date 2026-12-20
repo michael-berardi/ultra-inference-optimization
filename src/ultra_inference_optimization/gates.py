@@ -75,7 +75,8 @@ def needle_gate(base_url: str, ctx: int, fractions=(0.5, 1.0), codes: int = 3, t
         for _ in range(codes):
             if deadline is not None and time.monotonic() >= deadline:
                 raise BudgetExceeded("budget", "time budget ended during the needle gate")
-            code = f"{rng.choice(WORDS)}-{secrets.randbelow(9000) + 1000}"
+            num = rng.randrange(1000, 10000) if seed is not None else (secrets.randbelow(9000) + 1000)
+            code = f"{rng.choice(WORDS)}-{num}"
             prompt = make_needle_prompt(rng, words, code)
             r = stream_chat(base_url, prompt, 24, temperature=0.0, seed=1, timeout=timeout, no_think=True)
             # An answer that arrives in the reasoning channel still counts; an empty answer never does.
@@ -90,10 +91,12 @@ def needle_gate(base_url: str, ctx: int, fractions=(0.5, 1.0), codes: int = 3, t
 
 def needle_no_worse(cand: dict, baseline: dict | None) -> bool:
     """The needle gate is relative: the candidate may not retrieve fewer planted values than the unchanged baseline did.
-    Without a usable baseline measurement it must pass outright."""
-    if not cand.get("trials"):
+    Without a usable baseline measurement it must pass outright. Failed transport requests never pass."""
+    trials = cand.get("trials") or []
+    if not trials or not all((not isinstance(t, dict)) or t.get("ok", True) for t in trials):
         return False
-    if not baseline or not baseline.get("trials"):
+    base_trials = (baseline or {}).get("trials") or []
+    if not base_trials or not all((not isinstance(t, dict)) or t.get("ok", True) for t in base_trials):
         return bool(cand.get("passed"))
     return cand.get("score", 0.0) >= baseline.get("score", 0.0)
 

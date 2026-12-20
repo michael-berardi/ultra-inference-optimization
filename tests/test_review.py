@@ -536,9 +536,9 @@ class Install(unittest.TestCase):  # 3, 17
             shim = (bindir / "uio").read_text()
             self.assertIn(" -I ", shim)
             self.assertTrue(shim.split("exec '")[1].startswith("/"))
-            self.assertTrue((root / "0.2.0" / "uio_launcher.py").exists())
+            self.assertTrue((root / "0.3.0" / "uio_launcher.py").exists())
             out = subprocess.run([str(bindir / "uio"), "--version"], capture_output=True, text=True, cwd=d)
-            self.assertIn("uio 0.2.0", out.stdout, out.stderr)
+            self.assertIn("uio 0.3.0", out.stdout, out.stderr)
             self.assertFalse((Path(d) / "pwned").exists())
             self.assertFalse((Path.cwd() / "pwned").exists())
 
@@ -546,7 +546,7 @@ class Install(unittest.TestCase):  # 3, 17
 class Docs(unittest.TestCase):  # 3, 8, 13
     def test_readme_matches_the_behaviour(self):
         t = (ROOT / "README.md").read_text()
-        self.assertIn("@v0.2.0", t)
+        self.assertIn("@v0.3.0", t)
         self.assertIn("releases/latest/download/install.sh", t)
         self.assertIn("confirmation", t.lower())
         self.assertIn("flash attention and ubatch size", t)

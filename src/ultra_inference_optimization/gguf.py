@@ -133,16 +133,38 @@ class GGUF:
     def kv_head_counts(self) -> list[int]:
         return self._per_layer("attention.head_count_kv", max(self.head_counts or [0]) if self.n_layer else 0)
 
+    @staticmethod
+    def tensor_block_index(name: str) -> int | None:
+        parts = name.split(".")
+        return int(parts[1]) if name.startswith("blk.") and len(parts) > 2 and parts[1].isdigit() else None
+
+    @property
+    def draft_block_indices(self) -> set[int]:
+        """Block indices belonging to built-in multi-token-prediction (nextn) draft layers, not target decode."""
+        layers = {self.tensor_block_index(t.name) for t in self.tensors if ".nextn." in t.name} - {None}
+        nextn = self.key("nextn_predict_layers", None)
+        if isinstance(nextn, int) and 0 < nextn < self.n_layer and not layers:
+            layers = set(range(self.n_layer - nextn, self.n_layer))
+        return layers
+
+    @property
+    def draft_block_size(self) -> int | None:
+        """Block size advertised by a block-draft speculative model, if present."""
+        bs = self.key("block_size", None)
+        return int(bs) if isinstance(bs, int) and bs > 1 else None
+
     @property
     def attention_layers(self) -> list[int]:
-        """Layers that keep a KV cache. Hybrid models have recurrent layers without attention."""
+        """Target layers that keep a KV cache. Hybrid models have recurrent layers without attention, and built-in
+        draft blocks do not keep target KV."""
+        draft_blocks = self.draft_block_indices
         # Hybrid models state it: <arch>.attention.recurrent_layers (a per-layer bool list) or full_attention_interval.
         flags = self.key("attention.recurrent_layers", None)
         if isinstance(flags, list) and len(flags) == self.n_layer:
-            return [i for i, recurrent in enumerate(flags) if not recurrent]
+            return [i for i, recurrent in enumerate(flags) if not recurrent and i not in draft_blocks]
         interval = self.key("full_attention_interval", None)
         if isinstance(interval, int) and interval > 1:
-            return [i for i in range(self.n_layer) if (i + 1) % interval == 0]
+            return [i for i in range(self.n_layer) if (i + 1) % interval == 0 and i not in draft_blocks]
         # Otherwise a layer keeps KV when it has attention projections and no recurrent (SSM) state. A layer with a fused
         # attn_qkv beside ssm_* tensors is a linear-attention layer: it keeps a fixed-size state, not a KV cache.
         attn, ssm = set(), set()
@@ -155,19 +177,16 @@ class GGUF:
             m = spat.match(t.name)
             if m:
                 ssm.add(int(m.group(1)))
-        have = attn - ssm
+        have = (attn - ssm) - draft_blocks
         if have:
             return sorted(have)
-        return list(range(self.n_layer))
+        return [i for i in range(self.n_layer) if i not in draft_blocks]
 
     @property
     def draft_layer_bytes(self) -> int:
-        """Bytes of a built-in multi-token-prediction (MTP / nextn) draft layer, read on every draft step."""
-        def layer_of(t):
-            parts = t.name.split(".")
-            return int(parts[1]) if t.name.startswith("blk.") and len(parts) > 2 and parts[1].isdigit() else None
-        layers = {layer_of(t) for t in self.tensors if ".nextn." in t.name} - {None}
-        return sum(t.nbytes for t in self.tensors if layer_of(t) in layers)
+        """Bytes of built-in multi-token-prediction (nextn) draft layers, read on every draft step."""
+        layers = self.draft_block_indices
+        return sum(t.nbytes for t in self.tensors if self.tensor_block_index(t.name) in layers)
 
     @property
     def output_head_bytes(self) -> int:
@@ -202,7 +221,7 @@ class GGUF:
             "nHeadKv": [self.kv_head_counts[i] for i in att if i < len(self.kv_head_counts)][:1] and
                        sorted({self.kv_head_counts[i] for i in att if i < len(self.kv_head_counts)}),
             "keyLength": kd, "valueLength": vd,
-            "attentionLayers": len(att), "recurrentLayers": self.n_layer - len(att),
+            "attentionLayers": len(att), "recurrentLayers": max(0, self.n_layer - len(att) - len(self.draft_block_indices)),
             "contextLength": self.key("context_length"),
             "expertCount": self.expert_count, "expertUsedCount": self.expert_used,
             "tensorCount": len(self.tensors), "tensorBytes": self.total_tensor_bytes,

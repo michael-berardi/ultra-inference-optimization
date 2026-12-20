@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 (2026-12-19)
+
+- Hybrid and built-in draft GGUF accounting: `gguf.py` and `ceiling.py` now exclude full built-in multi-token-prediction (`nextn`) draft blocks from target `attention_layers`, `recurrentLayers`, and `active_weight_bytes`, and exclude streamed per-layer lookup tables (`per_layer_token_embd.weight`) from per-token decode reads. Lookup-only shards with zero target decode weights now produce `None` cleanly instead of raising on speculative or prefill ceiling arithmetic.
+- Independent K/V cache types and block-draft ceilings: `ceiling.py` and `tune.py` support separate `-ctk` and `-ctv` types (defaulting `-ctv` independently to `f16` when omitted), add `f8_e4m3`, `q5_1`, `q5_0`, and `q4_1` byte sizes, use the profile's baseline KV types for preflight/`ceiling.json`, and model single-pass block-draft speculation when a draft GGUF advertises `block_size`.
+- Expanded capability-gated `llama.cpp` lever catalog: `"speculation off"` now atomically removes all dependent draft flags (`--spec-busy-max`, `--spec-draft-hf`, `--spec-draft-device`, `--spec-draft-threads`, `--spec-draft-backend-sampling`, draft KV/offload flags, etc.), `--spec-draft-n-max` sweeps cap at `block_size - 1` for block drafters, and `--spec-busy-max`, `--cache-idle-slots`/`--no-cache-idle-slots`, and `--poll` are swept when advertised by `--help`.
+- Tighter statistical and gate integrity: `experiment.decide()` rejects candidates with missing prompts or incomplete per-round coverage; `tune.py` handles `invalid` decisions without indexing `ratio` and fails cleanly instead of reusing an expired control when a control refresh fails; `gates.needle_no_worse()` rejects failed transport trials and treats failed baselines as unusable; `needle_gate()` generates deterministic codes when seeded; `sysinfo.measure_bandwidth()` reports `"bandwidthScope": "host-cpu"` to clarify CPU-copy lower-bound provenance.
+
 ## 0.2.0 (2026-11-26)
 
 - One-line installer and release assets: `install.sh` downloads the wheel and `SHA256SUMS`, verifies the wheel before

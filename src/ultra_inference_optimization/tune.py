@@ -219,7 +219,14 @@ class Tuner:
         if argmap.same_args(cand_args, best_args):
             return None, best_run
         if time.monotonic() - best_run.finished > self.control_max_age:
-            best_run = self.run_config(best_args, "control-refresh")
+            refreshed = self.run_config(best_args, "control-refresh")
+            if not refreshed.ok:
+                entry = {"lever": lever.name, "variant": variant.label, "args": cand_args,
+                         "lossless": lever.lossless, "verdict": "failed-run",
+                         "reason": f"opening control refresh failed: {refreshed.error}"}
+                self.plan_line(f"{lever.name} / {variant.label}: FAILED RUN, {entry['reason']}")
+                return entry, best_run
+            best_run = refreshed
         ctrl1 = best_run
         cand = self.run_config(cand_args, "candidate", lever.name, variant.label)
         entry = {"lever": lever.name, "variant": variant.label, "args": cand_args, "lossless": lever.lossless}
@@ -228,6 +235,10 @@ class Tuner:
             self.plan_line(f"#{cand.id} {lever.name} / {variant.label}: FAILED RUN, {cand.error}")
             return entry, ctrl1
         d1 = decide([ctrl1.metrics], cand.metrics, target, guard, self.min_gain, seed=self.seed)
+        if d1.get("verdict") == "invalid":
+            entry.update(d1)
+            self.plan_line(f"#{cand.id} {lever.name} / {variant.label}: invalid: {d1.get('reason')}")
+            return entry, ctrl1
         if self._early_worse(d1, d1["ratio"]):
             d1["controls"] = 1
             entry.update(d1)
@@ -256,7 +267,10 @@ class Tuner:
             self.plan_line(f"#{cand.id} {lever.name} / {variant.label}: ACCEPTED x{d['ratio']} CI {d['ci95']} "
                            f"(controls #{ctrl1.id}, #{ctrl2.id}; control gap x{d['controlGap']}; gates passed)")
             return entry, cand
-        self.plan_line(f"#{cand.id} {lever.name} / {variant.label}: x{d['ratio']} CI {d['ci95']} {d['verdict']}: {d['reason']}")
+        if d.get("verdict") == "invalid":
+            self.plan_line(f"#{cand.id} {lever.name} / {variant.label}: invalid: {d.get('reason')}")
+        else:
+            self.plan_line(f"#{cand.id} {lever.name} / {variant.label}: x{d['ratio']} CI {d['ci95']} {d['verdict']}: {d['reason']}")
         return entry, ctrl2
 
     def confirm(self, baseline_args, best_args, target, guard) -> tuple[dict, list]:
@@ -309,23 +323,31 @@ class Tuner:
         return int(v) if v and v.isdigit() and int(v) > 0 else None
 
     @staticmethod
-    def _kv_type(args) -> str:
+    def _kv_types(args) -> tuple[str, str]:
         from .engines.llamacpp import get_value
-        kv = get_value(args, ("-ctk", "--cache-type-k")) or "f16"
-        return kv if kv in ceiling.KV_BYTES else "f16"
+        kk = get_value(args, ("-ctk", "--cache-type-k")) or "f16"
+        kv = get_value(args, ("-ctv", "--cache-type-v")) or "f16"
+        return (kk if kk in ceiling.KV_BYTES else "f16", kv if kv in ceiling.KV_BYTES else "f16")
+
+    @staticmethod
+    def _kv_type(args) -> str:
+        return Tuner._kv_types(args)[0]
 
     def _ceilings(self, g, bw, ctx, best_args, acceptance, kv_type="f16"):
         draft_gguf = None
         n = self._draft_n(best_args)
+        kv_k, kv_v = self._kv_types(best_args)
+        if kv_type != "f16" and kv_k == "f16":
+            kv_k = kv_type
         if acceptance is not None and n:
             from .engines.llamacpp import get_value
-            dpath = get_value(best_args, ("-md", "--model-draft"))
+            dpath = get_value(best_args, ("-md", "--model-draft", "--spec-draft-model"))
             if dpath:
                 try:
                     draft_gguf = gguf.read_gguf(dpath)
                 except Failed:
                     draft_gguf = None
-        return ceiling.compute(g, bw, ctx=ctx, kv_type=kv_type, cap_bytes=self.mem_cap,
+        return ceiling.compute(g, bw, ctx=ctx, kv_type=kv_k, kv_type_v=kv_v, cap_bytes=self.mem_cap,
                                draft_accept=acceptance if n else None, draft_n=n if acceptance is not None else None,
                                draft_gguf=draft_gguf)
 
@@ -340,8 +362,9 @@ class Tuner:
         if not bw:
             raise Refused("no-bandwidth", "memory bandwidth could not be measured; pass --bandwidth <GB/s>")
         ctx = self.profile["ctx"]
-        cap = ceiling.compute(g, bw, ctx=min(ctx, 1024), cap_bytes=self.mem_cap)
-        ceil_full = ceiling.compute(g, bw, ctx=ctx, cap_bytes=self.mem_cap)
+        baseline_kv_k, baseline_kv_v = self._kv_types(self.engine.baseline_args(self.profile))
+        cap = ceiling.compute(g, bw, ctx=min(ctx, 1024), kv_type=baseline_kv_k, kv_type_v=baseline_kv_v, cap_bytes=self.mem_cap)
+        ceil_full = ceiling.compute(g, bw, ctx=ctx, kv_type=baseline_kv_k, kv_type_v=baseline_kv_v, cap_bytes=self.mem_cap)
         write_json(self.workdir / "ceiling.json", ceil_full)
         append_text(self.workdir / "THEORY.md", "# Theory: ceilings\n\nBandwidth used: %s GB/s\n\n%s\n" %
                     (bw, "\n".join("- " + a for a in cap["arithmetic"])))

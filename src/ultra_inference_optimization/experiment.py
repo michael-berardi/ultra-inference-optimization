@@ -44,6 +44,21 @@ def decide(controls: Sequence[Mapping[str, Sequence[float]]], cand: Mapping[str,
     for n, _ in target + (guard or []):
         if not cand.get(n) or not pooled.get(n):
             return {"verdict": "invalid", "reason": f"missing samples for {n}", "accept": False}
+        ctrl_prompts = {p for _r, p in tags_of(pooled[n])}
+        by_round: dict[int, set[int]] = {}
+        for r, p in tags_of(cand[n]):
+            by_round.setdefault(r, set()).add(p)
+        cand_prompts = set().union(*by_round.values()) if by_round else set()
+        missing_prompts = ctrl_prompts - cand_prompts
+        if missing_prompts:
+            return {"verdict": "invalid",
+                    "reason": f"incomplete prompt coverage for {n} (missing {len(missing_prompts)} of {len(ctrl_prompts)})",
+                    "accept": False}
+        incomplete_rounds = [r for r, ps in by_round.items() if not ctrl_prompts.issubset(ps)]
+        if incomplete_rounds:
+            return {"verdict": "invalid",
+                    "reason": f"incomplete round coverage for {n} ({len(incomplete_rounds)} of {len(by_round)} rounds dropped prompts)",
+                    "accept": False}
     per_control = [point_ratio(cand, c, target) for c in controls]
     point, lo, hi = ratio_ci(cand, pooled, target, iters=iters, seed=seed)
     gap = control_gap(controls, target)
