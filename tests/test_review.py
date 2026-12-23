@@ -548,9 +548,11 @@ class Docs(unittest.TestCase):  # 3, 8, 13
         t = (ROOT / "README.md").read_text()
         self.assertIn("@v0.4.0", t)
         self.assertIn("releases/latest/download/install.sh", t)
-        self.assertIn("confirmation", t.lower())
-        self.assertIn("flash attention and ubatch size", t)
-        self.assertIn("not reached", t)
+        guide = (ROOT / "docs" / "guide.md").read_text()
+        self.assertIn("(docs/guide.md", t)
+        self.assertIn("confirmation", guide.lower())
+        self.assertIn("flash attention and ubatch size", guide)
+        self.assertIn("not reached", guide)
 
 
 class NeedleNormTests(unittest.TestCase):

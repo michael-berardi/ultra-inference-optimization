@@ -4,7 +4,7 @@ Find faster settings for an AI model running on your own computer, and see the m
 
 [Website](https://paretocybernetics.com/projects/ultra-inference-optimization/) · [Guide](docs/guide.md) · [Method](docs/METHOD.md) · [Releases](https://github.com/michael-berardi/ultra-inference-optimization/releases) · [Changelog](CHANGELOG.md)
 
-Speed tests on local models are easy to get wrong. Results drift from run to run, and a repeated prompt can look fast only because it was remembered. This tool, called `uio` on the command line, changes one setting at a time, compares it with fresh tests of your current settings, and keeps a change only when the gain is clearly real.
+Speed tests on local models are easy to get wrong. Results drift from run to run, and a repeated prompt can look fast only because it was remembered. This tool, called `uio` on the command line, changes one setting at a time, compares it with fresh tests of your current settings, and keeps a change only when the gain is clearly real and the answers do not get worse.
 
 ## Install
 
