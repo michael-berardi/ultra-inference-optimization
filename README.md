@@ -1,10 +1,23 @@
 # ultra-inference-optimization
 
-Find faster settings for an AI model running on your own computer, and see the measurements behind each change.
+Find out which settings actually speed up your local AI model. Keep only repeatable gains that pass the answer checks.
+
+**One setting changes at a time, against fresh controls, and the winner is tested a second time before your configuration changes.**
 
 [Website](https://paretocybernetics.com/projects/ultra-inference-optimization/) · [Guide](docs/guide.md) · [Method](docs/METHOD.md) · [Releases](https://github.com/michael-berardi/ultra-inference-optimization/releases) · [Changelog](CHANGELOG.md)
 
-Speed tests on local models are easy to get wrong. Results drift from run to run, and a repeated prompt can look fast only because it was remembered. This tool, called `uio` on the command line, changes one setting at a time, compares it with fresh tests of your current settings, and keeps a change only when the gain is clearly real and the answers do not get worse.
+## Why uio
+
+Local speed tests mislead easily: results drift between runs, and a repeated prompt looks fast only because it was remembered. The command-line tool, `uio`, closes those gaps.
+
+| Common trap | What uio does |
+|---|---|
+| Normal drift looks like a gain | The gain must exceed the gap between two unchanged controls |
+| A cached prompt looks fast | Every request starts with fresh random text |
+| Speed costs quality | A candidate that loses a fact in a long text is rejected |
+| A lucky result changes your settings | The gain must reproduce before anything is written |
+
+In one [recorded run](docs/guide.md#a-real-run) on an Apple M5 Max with llama.cpp, two identical baselines decoded at 49.0 and 50.7 tokens a second, 3% apart. No variant beat the settings already in use, so nothing changed. That run used the tool's earlier statistics.
 
 ## Install
 
@@ -20,7 +33,7 @@ You can also install a fixed version with uv:
 uv tool install "git+https://github.com/michael-berardi/ultra-inference-optimization@v0.4.0"
 ```
 
-On Windows it runs inside WSL. [Windows and other ways to install](docs/guide.md#install)
+[Windows and other ways to install](docs/guide.md#install)
 
 ## First use
 
@@ -31,26 +44,29 @@ uio --human probe
 uio --human bench --base-url http://127.0.0.1:8080
 ```
 
-To look for better settings, you need llama-server or splash and a [settings file for your model](docs/guide.md#commands), here called `model.json`. Stop any server that uses the same port, then give it a time limit:
+You get your hardware details, then decode speed, prompt speed and time to first token. To search for better settings, you need llama-server or splash and a [settings file for your model](docs/guide.md#commands), here called `model.json`. Stop any server that uses the same port, then set a time limit:
 
 ```sh
 uio --human tune --profile model.json --budget 45m
 ```
 
-This starts its own llama-server and tells you what it found; add `--engine splash` if you use splash. Your settings stay as they are unless you add `--apply`.
+This starts its own server and reports what it found; add `--engine splash` for splash. Your settings stay as they are unless you add `--apply`.
 
-## What it does
+## What you can do
 
-- **Estimates the limit.** It works out roughly how fast your memory lets the model run, so you know whether there is much to gain.
-- **Checks answers too.** A faster setting is thrown out if the model gets worse at finding a fact in a long text. Optional coding tests run code the model wrote on your computer, so use them only with a model you trust.
-- **Tests the winner again.** With `--apply`, the gain has to show up a second time before your settings change.
-- **Stops when it should.** It stops looking when time is up or the gains get too small to measure, though the last tests can run a little longer. It does not tune on battery power.
+- **Estimate the headroom.** See roughly how fast your memory lets the model run.
+- **Tune for many users.** Measure and optimize several simultaneous requests with `--concurrency`.
+- **Guard answer quality.** Add optional coding and tool-call tests with `--quality-gate`.
+- **Stay within a budget.** The search stops when time is up or gains get too small to measure; the last tests can run a little longer.
+- **Measure other servers.** Benchmark any server that speaks the OpenAI format and reports token counts.
 
-Tuning works with llama.cpp and splash. Measuring also works with other servers that answer in the OpenAI format and report token counts.
+## Compatibility and limitations
 
-## An honest example
-
-In one real run on an Apple M5 Max, it tried several settings and kept none. The settings in use were already the best of those it tested. [The full run](docs/guide.md#a-real-run)
+- Runs on macOS and Linux, and on Windows inside WSL.
+- Tuning works with llama.cpp and splash.
+- It does not tune on battery power.
+- The quality tests run code the model wrote on your computer. Use them only with a model you trust.
+- The built-in memory probe reads from the processor, so it understates GPU bandwidth on Apple silicon.
 
 ## Privacy
 
